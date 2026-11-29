@@ -47,7 +47,7 @@ brownian:
       min: 0.01
       max: 0.03
       default: 0.02
-  n_mc_samples: 64
+  n_mc_samples: 256
   fixed_params:
     numParticles: 100
     massRange: 1       # settled: Alireza confirmed massRange=1 (mass=1 fixed, no mass column)
