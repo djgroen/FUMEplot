@@ -169,3 +169,7 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# EasyVVUQ campaign outputs
+md_sa/campaigns/
+md_sa/campaigns_ishigami/
