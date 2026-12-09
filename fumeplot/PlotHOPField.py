@@ -17,7 +17,13 @@ MC/QMC campaign (or a surrogate) for a HOP of the full input distribution.
 
 Array axis 0 is drawn on the vertical axis, axis 1 on the horizontal axis.
 
+Static exports for print (PDF + PNG, same colour scales as the animation):
+  --still K       frame K of the animation as a standalone figure
+  --multiples N   small multiples: ensemble mean, then N outcomes drawn exactly
+                  as the animation draws its frames (deviation maps)
+
     python3 PlotHOPField.py <campaign_dir> [--qoi rdf_t] [--n_frames 60] [--fps 2]
+                            [--xlim LO HI] [--still K] [--multiples N]
 """
 
 import os
@@ -70,50 +76,125 @@ def FrameOrder(weights, n_frames, seed=0):
     return rng.choice(len(weights), size=n_frames, p=weights)
 
 
-def plotHOPField(campaign_dir, qoi="rdf_t", n_frames=60, fps=2, plot_path=None, labels=None):
+def _setup(campaign_dir, qoi, n_frames, labels):
     with open(os.path.join(campaign_dir, "sobols.yml")) as f:
         info = yaml.safe_load(f)["campaign_info"]
     names = info.get("param_order") or list(info["uncertain_params"])
     labels = labels or info.get("labels", {}) or {}
-
     G, X, axes = LoadEnsembleField(campaign_dir, qoi, names)
     w = QuadratureWeights(info, X, names)
     order = FrameOrder(w, n_frames)
     mean = np.tensordot(w, G, axes=1)
-
     (a0, v0), (a1, v1) = list(axes.items())       # axis 0 vertical, axis 1 horizontal
     v0, v1 = np.asarray(v0), np.asarray(v1)
-    ext = [v1[0], v1[-1], v0[0], v0[-1]]
-    dev_lim = np.quantile(np.abs(G - mean), 0.995)
+    return dict(G=G, X=X, names=names, labels=labels, order=order, mean=mean,
+                ext=[v1[0], v1[-1], v0[0], v0[-1]],
+                xlabel=labels.get(a1, a1), ylabel=labels.get(a0, a0), qlab=labels.get(qoi, qoi),
+                vmax=np.quantile(G, 0.999), dev_lim=np.quantile(np.abs(G - mean), 0.995))
 
+
+def _symbol(d, name):
+    """Math symbol from a label such as 'Temperature $T$' -> '$T$'; else the name."""
+    lab = d["labels"].get(name, "")
+    return lab[lab.index("$"):lab.rindex("$") + 1] if lab.count("$") >= 2 else name
+
+
+def _inputs_text(d, j, sep="  ", short=False, per_line=None):
+    parts = [f"{_symbol(d, n) if short else n}={v:.3g}" for n, v in zip(d["names"], d["X"][j])]
+    if per_line:
+        return "\n".join(", ".join(parts[i:i + per_line]) for i in range(0, len(parts), per_line))
+    return sep.join(parts)
+
+
+def _out_folder(campaign_dir, plot_path):
+    folder = os.path.join(plot_path or campaign_dir, "EnsemblePlots", "mdPlots", "HOP")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def _two_panel(d, j, xlim=None):
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4.2), constrained_layout=True)
-    im1 = ax1.imshow(G[order[0]], origin="lower", aspect="auto", extent=ext, cmap="viridis",
-                     vmin=0, vmax=np.quantile(G, 0.999))
-    im2 = ax2.imshow(G[order[0]] - mean, origin="lower", aspect="auto", extent=ext, cmap="RdBu_r",
-                     vmin=-dev_lim, vmax=dev_lim)
-    qlab = labels.get(qoi, qoi)
-    fig.colorbar(im1, ax=ax1, label=qlab)
+    im1 = ax1.imshow(d["G"][j], origin="lower", aspect="auto", extent=d["ext"], cmap="viridis",
+                     vmin=0, vmax=d["vmax"])
+    im2 = ax2.imshow(d["G"][j] - d["mean"], origin="lower", aspect="auto", extent=d["ext"],
+                     cmap="RdBu_r", vmin=-d["dev_lim"], vmax=d["dev_lim"])
+    fig.colorbar(im1, ax=ax1, label=d["qlab"])
     fig.colorbar(im2, ax=ax2, label="Deviation from ensemble mean")
     for ax, title in ((ax1, "One possible outcome"), (ax2, "Deviation from ensemble mean")):
-        ax.set(xlabel=labels.get(a1, a1), ylabel=labels.get(a0, a0), title=title)
+        ax.set(xlabel=d["xlabel"], ylabel=d["ylabel"], title=title)
+        if xlim:
+            ax.set_xlim(*xlim)
+    return fig, im1, im2
+
+
+def plotHOPField(campaign_dir, qoi="rdf_t", n_frames=60, fps=2, plot_path=None, labels=None, xlim=None):
+    d = _setup(campaign_dir, qoi, n_frames, labels)
+    order = d["order"]
+    fig, im1, im2 = _two_panel(d, order[0], xlim)
     sup = fig.suptitle("")
 
     def frame(k):
         j = order[k]
-        im1.set_data(G[j])
-        im2.set_data(G[j] - mean)
-        sup.set_text("  ".join(f"{n}={v:.3g}" for n, v in zip(names, X[j]))
-                     + f"   (run {j + 1}, frame {k + 1}/{len(order)})")
+        im1.set_data(d["G"][j])
+        im2.set_data(d["G"][j] - d["mean"])
+        sup.set_text(_inputs_text(d, j) + f"   (run {j + 1}, frame {k + 1}/{len(order)})")
         return im1, im2, sup
 
-    folder = os.path.join(plot_path or campaign_dir, "EnsemblePlots", "mdPlots", "HOP")
-    os.makedirs(folder, exist_ok=True)
-    outfile = os.path.join(folder, f"{qoi}_HOP.gif")
+    outfile = os.path.join(_out_folder(campaign_dir, plot_path), f"{qoi}_HOP.gif")
     animation.FuncAnimation(fig, frame, frames=len(order), blit=False).save(
         outfile, writer=animation.PillowWriter(fps=fps))
     plt.close(fig)
-    print(f"[INFO] saved {outfile}  ({len(order)} frames, {len(set(order))}/{len(G)} distinct runs)")
+    print(f"[INFO] saved {outfile}  ({len(order)} frames, {len(set(order))}/{len(d['G'])} distinct runs)")
     return outfile
+
+
+def plotHOPStill(campaign_dir, k, qoi="rdf_t", n_frames=60, plot_path=None, labels=None, xlim=None):
+    """Frame k of the animation as a standalone figure (PDF + PNG)."""
+    d = _setup(campaign_dir, qoi, n_frames, labels)
+    j = d["order"][k]
+    fig, _, _ = _two_panel(d, j, xlim)
+    fig.suptitle(_inputs_text(d, j))
+    base = os.path.join(_out_folder(campaign_dir, plot_path), f"{qoi}_HOP_frame{k}")
+    for ext in ("pdf", "png"):
+        fig.savefig(f"{base}.{ext}", dpi=200)
+    plt.close(fig)
+    print(f"[INFO] saved {base}.pdf/.png  (run {j + 1})")
+
+
+def plotHOPMultiples(campaign_dir, n, qoi="rdf_t", n_frames=60, plot_path=None, labels=None,
+                     xlim=None, ncols=None):
+    """Static stand-in for the animation: ensemble mean, then n outcomes as deviation maps."""
+    d = _setup(campaign_dir, qoi, n_frames, labels)
+    picks = list(dict.fromkeys(d["order"]))[:n]         # first n distinct frames, animation order
+    ncols = ncols or min(n + 1, 4)
+    nrows = int(np.ceil((n + 1) / ncols))
+    fig, axs = plt.subplots(nrows, ncols, figsize=(2.6 * ncols + 1.2, 2.4 * nrows + 0.4),
+                            sharex=True, sharey=True, constrained_layout=True, squeeze=False)
+    axs = axs.ravel()
+    im0 = axs[0].imshow(d["mean"], origin="lower", aspect="auto", extent=d["ext"], cmap="viridis",
+                        vmin=0, vmax=d["vmax"])
+    axs[0].set_title("Ensemble mean", fontsize=9)
+    for ax, j, letter in zip(axs[1:], picks, "abcdefghijklmnopqrstuvwxyz"):
+        imd = ax.imshow(d["G"][j] - d["mean"], origin="lower", aspect="auto", extent=d["ext"],
+                        cmap="RdBu_r", vmin=-d["dev_lim"], vmax=d["dev_lim"])
+        ax.set_title(f"({letter}) " + _inputs_text(d, j, short=True, per_line=2), fontsize=8)
+    for ax in axs[n + 1:]:
+        ax.set_visible(False)
+    for ax in axs[:n + 1]:
+        if xlim:
+            ax.set_xlim(*xlim)
+    for ax in axs.reshape(nrows, ncols)[-1]:
+        ax.set_xlabel(d["xlabel"])
+    for ax in axs.reshape(nrows, ncols)[:, 0]:
+        ax.set_ylabel(d["ylabel"])
+    axs[0].set_title("Ensemble mean\n", fontsize=8)
+    fig.colorbar(im0, ax=axs[0], label=d["qlab"], location="top", shrink=0.8, aspect=12)
+    fig.colorbar(imd, ax=axs[1:n + 1].tolist(), label="Deviation from mean", shrink=0.9)
+    base = os.path.join(_out_folder(campaign_dir, plot_path), f"{qoi}_HOP_multiples{n}")
+    for ext in ("pdf", "png"):
+        fig.savefig(f"{base}.{ext}", dpi=200)
+    plt.close(fig)
+    print(f"[INFO] saved {base}.pdf/.png  (runs {[int(j) + 1 for j in picks]})")
 
 
 if __name__ == "__main__":
@@ -123,5 +204,14 @@ if __name__ == "__main__":
     p.add_argument("--n_frames", type=int, default=60, help="frames when resampling unequal weights")
     p.add_argument("--fps", type=float, default=2)
     p.add_argument("--plot_path", default=None, help="output root (default: the campaign dir)")
+    p.add_argument("--xlim", nargs=2, type=float, default=None, help="crop the horizontal axis")
+    p.add_argument("--still", type=int, default=None, metavar="K", help="export frame K only (PDF+PNG)")
+    p.add_argument("--multiples", type=int, default=None, metavar="N", help="export N small multiples")
     args = p.parse_args()
-    plotHOPField(args.campaign_dir, args.qoi, args.n_frames, args.fps, args.plot_path)
+    kw = dict(qoi=args.qoi, n_frames=args.n_frames, plot_path=args.plot_path, xlim=args.xlim)
+    if args.still is not None:
+        plotHOPStill(args.campaign_dir, args.still, **kw)
+    if args.multiples:
+        plotHOPMultiples(args.campaign_dir, args.multiples, **kw)
+    if args.still is None and not args.multiples:
+        plotHOPField(args.campaign_dir, fps=args.fps, **kw)
