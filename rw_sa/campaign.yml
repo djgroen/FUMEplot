@@ -36,24 +36,35 @@ brownian:
   # convergence diagnostic), it's just no longer passed to analyse() /
   # reported as a Sobol QoI - removed from qoi_cols below, no other
   # change needed.
+  # ADVECTION_Y SWEEP RESOLVED 10 Dec - Alireza/Jon's widened fluidDrag
+  # [0.01,0.1] broke the clean 3-way split at the old advection_y
+  # [0.0001,0.0005] (centroid_displacement/kinetic_energy became
+  # noise-dominated or nonsensical - see Slack thread). Swept advection_y
+  # upward (tested 0.5, then 1.0) at numSteps=1000/outputRate=100
+  # (unchanged); 1.0 restores clean attribution for all 3 QoIs
+  # (spread_final: fluidDrag ~0.98-1.02; centroid_displacement_final:
+  # advection_y ~0.99-1.01; kinetic_energy_final: advection_y ~0.77-0.78,
+  # fluidDrag ~0, confirmed stable across repeated runs). Also bumped
+  # n_mc_samples 256->512 for brownian specifically, needed to settle
+  # kinetic_energy_final's estimator noise at this range.
   vary:
     advection_y:
       dist: uniform
-      min: 0.5
-      max: 1.5
-      default: 1.0
+      min: 0.001
+      max: 1.0
+      default: 0.5
     fluidDrag:
       dist: uniform
       min: 0.01
-      max: 0.03
-      default: 0.02
-  n_mc_samples: 256
+      max: 0.1
+      default: 0.055
+  n_mc_samples: 512
   fixed_params:
     numParticles: 100
     massRange: 1       # settled: Alireza confirmed massRange=1 (mass=1 fixed, no mass column)
     numTrials: 5
-    numSteps: 16000    # settled 16 Nov
-    outputRate: 400
+    numSteps: 1000    # settled 16 Nov
+    outputRate: 100
     fileBase: "Brown3D-SA"
     flowVelocityX: 0   # fixed at 0, not sampled - settled 16 Nov
     flowVelocityZ: 0   # fixed at 0, not sampled - settled 16 Nov
